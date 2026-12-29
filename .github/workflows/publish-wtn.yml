@@ -1,0 +1,50 @@
+name: Publish WTN Preflight 1.1.0
+'on':
+  push:
+    branches:
+      - registry/wtn-preflight-1.1.0
+permissions: {}
+jobs:
+  publish:
+    if: github.repository == 'kimjooyoon/wtn-preflight' && github.repository_id == '1514409273' && github.actor_id == '115961382' && github.ref == 'refs/heads/registry/wtn-preflight-1.1.0' && github.event.created && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    steps:
+      - name: Verify release metadata and publisher before submitting
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/wtn.XXXXXXXX")
+          cd "$work"
+          export HOME="$work/home" XDG_CONFIG_HOME="$work/config"
+          mkdir "$HOME" "$XDG_CONFIG_HOME"
+          get() {
+            curl --disable --fail --location --silent --show-error --max-redirs 4 \
+              --proto '=https' --proto-redir '=https' --retry 2 --max-time 50 \
+              --max-filesize "$3" --output "$2" "$1"
+          }
+          check() {
+            printf '%s  %s\n' "$1" "$2" | sha256sum --strict --check -
+          }
+          get 'https://raw.githubusercontent.com/kimjooyoon/wtn-preflight/66dd613a60d148e20e583339a6c74c2a1a54ebeb/server.json' server.json 3940
+          check 530e90add4765a36e04b4d37081f77bc4f8d69f2167976725005e68a7e40133c server.json
+          archive=mcp-publisher_linux_amd64.tar.gz
+          base=https://github.com/modelcontextprotocol/registry/releases/download/v1.8.45
+          get "$base/$archive" "$archive" 7717997
+          get "$base/$archive.sigstore.json" "$archive.sigstore.json" 10392
+          get https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64 cosign 147611357
+          check bc5788bfe84a5766eaed844a17116c12dc4ea1e90d840fa2fa723f7561d05a83 "$archive"
+          check e5e8012b48b740d17ae0ebd83353471341aef581fd8dcb21a66b32e87d7295ad "$archive.sigstore.json"
+          check 51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe cosign
+          chmod 700 cosign
+          ./cosign verify-blob --bundle "$archive.sigstore.json" \
+            --certificate-identity 'https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/v1.8.45' \
+            --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' "$archive"
+          tar -xzf "$archive" mcp-publisher
+          ./mcp-publisher validate server.json
+          trap './mcp-publisher logout >/dev/null 2>&1 || true' EXIT
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish --skip-existing --retry-timeout 60s server.json
